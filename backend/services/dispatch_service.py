@@ -43,6 +43,26 @@ class DispatchService:
         self._process_dispatch()
         
     def _process_dispatch(self):
+        # No order can be routed yet. Keep the heap intact and retry when a
+        # partner is added instead of cycling the entire waiting queue for
+        # every incoming order.
+        if not self.partners:
+            return
+
+        # A full busy fleet cannot accept another standard order. Preserve the
+        # heap until capacity changes instead of rescanning an unchanged queue.
+        if (
+            not self.priority_queue.is_empty()
+            and self.partner_tree.root is None
+            and self.priority_queue.peek().priority < 9
+            and not any(
+                partner.status == PartnerStatus.BUSY
+                and partner.current_capacity < MAX_BATCH_CAPACITY
+                for partner in self.partners.values()
+            )
+        ):
+            return
+
         made_progress = True
         while made_progress:
             made_progress = False

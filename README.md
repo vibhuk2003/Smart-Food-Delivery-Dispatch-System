@@ -1,87 +1,141 @@
 # Smart Food Delivery Dispatch System
 
-A production-quality food delivery dispatch simulation built in Python (FastAPI) and React (Vite+Tailwind). It visualizes how modern food delivery giants (like Zomato, UberEats, DoorDash) algorithmically match incoming food orders to delivery riders using advanced data structures.
+A full-stack food-delivery dispatch simulation built with **FastAPI**, **React**, and **TypeScript**. It visualizes how a dispatch service can prioritize orders, find nearby delivery partners, batch nearby work, and handle urgent orders using custom data structures.
 
----
+**Demo and walkthrough:** [View the project files on Google Drive](https://drive.google.com/drive/folders/1SWCKSkDEIkDiq4pZKUafltzXlYLu5pFc)
 
 ## 🎯 Core Functionality
 
-This application handles the full lifecycle of food delivery tracking:
-1. **Adding Delivery Partners**: Drivers log into the app globally.
-2. **Placing Orders**: Customers request food with assigned "Priorities". Standard orders have a `Priority=1`. VIP/Urgent orders have a `Priority=10`.
-3. **Dispatch Allocation**: The backend rapidly searches the geometric space to allocate orders to the perfect driver.
-4. **Order Batching**: Automatically groups multiple normal orders into a single driver's bag if they are geographically close to each other, cutting down total travel overhead.
+The simulation covers the main dispatch lifecycle:
 
----
+1. **Adding delivery partners:** Add partners to the 100 × 100 map.
+2. **Placing orders:** Normal orders use priority `1`; urgent orders use priority `10` in the UI. The API accepts an integer priority.
+3. **Dispatch allocation:** Pending orders are considered by priority and matched to the nearest available partner.
+4. **Order batching:** Nearby pending orders can join the same partner up to a maximum batch capacity of **4 orders**.
+5. **Live visualization:** The map displays partner and order locations, assigned routes, partner capacity, and centroid catchment rings.
+6. **Lifecycle actions:** Complete a delivery, remove a partner or order, seed partners, or reset the simulation.
 
-## 🧠 Behind the Scenes: How Nodes Get Assigned
+## 🧠 Behind the Scenes: How Orders Are Assigned
 
-The magic behind the dispatching is extremely fast allocation relying heavily on multi-layered custom data structures:
+### 1. Priority queue and spatial search (Max-Heap and KD-Tree)
 
-### 1. The Queue & The Search (KD-Tree & Max-Heap)
-When a new order is received, it isn't assigned immediately. Instead, it is thrown into a **Max-Heap Priority Queue**. This guarantees that whenever the system scans for work, the highest priority order *always* bubbles to the top in $O(\log N)$ time. 
+New orders enter a custom max-heap, where a larger numeric value means higher priority. Insertion and removal from the heap take **O(log N)** time. The dispatcher examines the highest-priority pending order and queries a custom 2D KD-Tree for the nearest available partner.
 
-The system pops this top order and queries our custom **2D KD-Tree**. The KD-Tree stores every single `AVAILABLE` delivery partner on a grid map. Instead of doing an $O(N)$ lookup checking every single rider's location, the KD-Tree quickly partitions the map and executes a *Nearest Neighbor Search* $O(\log N)$ to find the driver closest to the restaurant!
+The KD-Tree prunes regions that cannot contain a closer partner. Its lookup is often close to **O(log P)** for a reasonably balanced tree, but this implementation does not rebalance, so a poorly ordered or skewed dataset can approach **O(P)**. Removing a partner currently rebuilds the tree, which costs **O(P)** plus reinsertion work.
 
-### 2. Batching (The Sweep & Dynamic Add-ons)
-Once the optimal driver is found, the system performs an optimization sweep to build a batch. A driver's maximum bag limit is capped strictly at **3 items** (`3/3 Capacity`). Batching operates on mathematically precise spatial rules:
-1. **Initial Sweep (Order-to-Order)**: When an `AVAILABLE` driver is assigned a new request, the system measures distances between that assigned primary order and all other pending orders in the queue. Any orders found within a "20-unit Euclidean radius" of the *primary order* are scooped up simultaneously. 
-2. **Dynamic Latching (Centroid Path Matching)**: If a driver is already `BUSY` running a delivery route, the system intelligently calculates the geometric "Center of Mass" (Centroid) between the driver's current moving location and ALL of the restaurants currently picked-up in their bag. If a brand new standard order pops up within a 20-unit radius of this Centroid, the system securely latches it onto their existing route. This dynamically shifts the batch window proportionally toward the density-center of the routing path.
-3. **The Magnet Effect (Cascading Cluster Grab)**: Every time the Centroid shifts to absorb a new order, it executes a recursive "Fixed-Point Iteration" pass over all previously unassignable orders. If the Centroid crawls close enough to grab an old order that was previously declined, it elegantly snaps it up in real-time, functioning exactly like a sweeping magnet. 
+### 2. Batching and centroid matching
 
-*(Note: The React Frontend features a sleek **Show/Hide Centroid Rings** UI toggle to explicitly visualize these mathematical clustering radiuses shifting and interacting live on the map!)*
+When an available partner receives an order, the service sweeps the other pending orders and batches orders within a **20-unit Euclidean radius** of the primary order, stopping at the 4-order capacity. Because the API dispatches after each order arrives, this initial sweep batches orders that are already waiting in the queue.
 
-### 3. VIP Pre-emption (The Zomato Case)
-If a critical **Priority 10** order comes in, but *every single driver on the map is BUSY*, the system executes dynamic reassignment. 
-- It finds the absolute closest `BUSY` partner.
-- If that partner's bag is at maximum capacity (3 items), the algorithm evaluates what they are carrying.
-- It will forcefully **rip out** the lowest-priority standard order from their bag, push it back into the general unassigned pool, and jam the new VIP Priority Order into the partner's bag instead.
+If a partner is busy and still has capacity, the service calculates the centroid of the partner location and the locations of the orders in that partner's batch. A pending order within 20 units of this centroid can be added to that batch. The frontend's **Show/Hide Centroid Rings** toggle visualizes this catchment region.
 
----
+### 3. Urgent-order pre-emption
 
-## 🗑️ How Removals and Network Cascades Work
+An order with priority **9 or higher** can be routed to the closest busy partner when the available-partner path cannot serve it. If that partner's batch is full, the service finds the lowest-priority order in the batch and replaces it only when that order has a strictly lower priority. The displaced order returns to the pending queue.
 
-The simulation allows you to manually delete Nodes by right-clicking on them via the frontend map. Deleting active data mid-transit requires strict "cascading updates" to ensure system integrity:
+### 4. Removal and completion behavior
 
-### When an Active Partner is Removed:
-If a partner's phone dies or they are removed from the system while processing deliveries:
-1. The **Dispatch Service** identifies all active batches linked to them.
-2. All orders physically trapped in their batch are instantly revived. Their status is flipped back to `PENDING`, their `assigned_partner_id` is wiped clean, and they are shoved back into the Max-Heap. 
-3. The partner's geographic nodes are hard-deleted out of the KD-Tree and Treap tracking systems.
-4. The dispatch mechanism wakes up and re-assigns the dropped orders to the *next* closest available partner.
+Removing an active partner releases that partner's undelivered batch orders back to `PENDING`, removes the partner from the spatial indexes, and retries dispatch. Removing an assigned order removes it from the batch and updates the partner's capacity. Completing delivery marks that partner's assigned orders as delivered and makes the partner available again.
 
-### When an Assigned Order is Removed:
-If a customer cancels their food while it's inside the driver's bag:
-1. The backend surgically locates the exact batch carrying the order.
-2. It slices the node out of the batch array securely and decreases the driver's `current_capacity`.
-3. **The Rollback**: If dropping this order emptied the driver's bag completely (capacity hits 0), the system will flip the driver's state from `BUSY` back to `AVAILABLE`. 
-4. The driver is instantly re-injected into the geographic KD-Tree, allowing them to pull in brand new orders dynamically!
+## 📊 Dispatch Scale Benchmark
 
----
+The checked-in benchmark measures sequential `DispatchService.place_order` calls in two workloads: an empty partner roster, and one partner who fills a 4-order batch and then has no remaining capacity. The first case exposed an unnecessary full-queue retry on every new order; the second exposed the same issue when every partner was busy and full. The service now leaves the queue intact in both cases and retries when partner capacity changes. These are in-memory service-level measurements using prebuilt `Order` objects, not HTTP/network throughput or frontend rendering.
 
-## ⚙️ Tech Stack & Architecture
+Run the same workload from `backend/`:
 
-- **Frontend (UI Presentation)**: React, Typescript, Vite. Custom CSS/Tailwind visualizations rendering geographic coordinates into responsive SVG connective graphs and map grids.
-- **Backend API**: Python 3, FastAPI. Serving asynchronous state endpoints.
-- **Data Structures (Built from scratch)**:
-  - `KDTree`: Used for Euclidean space proximity clustering and $O(\log N)$ nearest neighbor allocation.
-  - `PriorityQueue`: Max-Heap logic ensuring rigorous task prioritization.
-  - `Treap`: Probabilistic balanced BST augmented with Heap logic used for maintaining rider availability timestamps cleanly.
+```bash
+python -m benchmarks.benchmark_dispatch --sizes 100 1000 10000
+```
 
-## 🚀 How to Run locally
+**Empty partner roster**
 
-**Start the Backend**:
+| Orders submitted | Orders pending | Before: queue sweep (s, 1 run) | After: median total (s, 5 runs) | After: P95 service latency | After: ingest rate |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 100 | 0.0071 | 0.000052 | 0.000583 ms | 1,924,632 orders/s |
+| 1,000 | 1,000 | 0.7961 | 0.000553 | 0.000500 ms | 1,809,136 orders/s |
+| 10,000 | 10,000 | 102.7626 | 0.006404 | 0.000583 ms | 1,561,473 orders/s |
+
+**One partner, then full**
+
+| Orders submitted | Orders assigned | Orders pending | Median total (5 runs) | P95 service latency | Ingest rate |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 4 | 96 | 0.000204 s | 0.001375 ms | 489,795 orders/s |
+| 1,000 | 4 | 996 | 0.001008 s | 0.000917 ms | 991,900 orders/s |
+| 10,000 | 4 | 9,996 | 0.010931 s | 0.001042 ms | 914,833 orders/s |
+
+**Environment:** Python 3.12.5, macOS 27.2, arm64, 8 logical CPUs. The post-change values are medians across five runs; the pre-change baseline is a single run from the same environment. The script emits the raw measurements as JSON so results can be reproduced and compared on another machine.
+
+**How to read these tests:** before the no-partner early exit, the empty-roster backlog took 102.76 seconds at 10,000 orders because each arrival retried every queued order. The updated empty-roster case takes 0.006404 seconds at 10,000 orders. With one partner, the first four colocated orders are assigned and the remaining 9,996 stay pending; ingesting all 10,000 takes 0.010931 seconds. These figures show that pending intake stays inexpensive when no dispatch can make progress. They do not measure throughput while dispatching a large fleet, delivery completion, or HTTP requests. Adding partners to release a large backlog still triggers dispatch work and remains unmeasured.
+
+## ⚙️ Tech Stack and Architecture
+
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS; polls the partner and order endpoints once per second.
+- **Backend API:** Python and FastAPI, with Pydantic request and response models.
+- **Dispatch service:** in-memory orders, partners, and batches, with a synchronous dispatch loop.
+- **Custom data structures:**
+  - `KDTree`: nearest-partner lookup on the 2D map.
+  - `PriorityQueue`: max-heap for pending order priority.
+  - `Treap`: randomized balanced-tree structure maintained as a secondary index for available partners. It is not currently used by the dispatch hot path.
+
+### Design trade-offs and production path
+
+The custom structures make the algorithms inspectable and keep the simulation self-contained. The current application is a **single-process educational simulation**, not a production dispatch service. State is in memory and is lost on restart; multiple workers would not share state. There is no authentication, authorization, rate limiting, persistent database, or production observability. CORS is permissive for local development. Distances are straight-line measurements on a flat grid, not road distances or ETAs.
+
+For a production system, I would persist state in a transactional database, use a shared queue or event stream for dispatch work, and run stateless API workers. PostGIS or a geospatial cache could serve spatial queries while a routing service calculates road distance and arrival time. The custom KD-Tree and in-memory heap would need profiling under realistic partner and order distributions before being considered for production use. Authentication, request limits, rate limiting, metrics, tracing, and multi-worker consistency would also be required.
+
+## 🚀 Run Locally
+
+### Docker Compose
+
+Requires Docker Compose. From the repository root:
+
+```bash
+docker compose up --build
+```
+
+Open the map at [http://localhost:5173](http://localhost:5173). The API runs at [http://localhost:3000](http://localhost:3000), and its interactive docs are at [http://localhost:3000/docs](http://localhost:3000/docs).
+
+### Run without Docker
+
+Start the backend in one terminal:
+
 ```bash
 cd backend
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python main.py
 ```
-*(The backend runs on http://localhost:3000)*
 
-**Start the Frontend**:
+Start the frontend in another terminal:
+
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
-*(The map simulation runs on http://localhost:5173)*
+
+The frontend defaults to `http://localhost:3000`. To use a different backend URL, set `VITE_API_URL` in `frontend/.env.local`. The root [.env.example](.env.example) documents the variable used by Docker Compose.
+
+## 🧪 Tests, Benchmarks, and CI
+
+Run backend tests from `backend/`:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Run frontend checks from `frontend/`:
+
+```bash
+npm ci
+npm run lint
+npm test -- --run
+npm run build
+```
+
+GitHub Actions runs backend tests, frontend tests, lint, and a production build on pushes and pull requests. The dispatch benchmark is a separate, reproducible command so its machine-dependent timings do not make CI flaky.
+
+## 📄 License
+
+See [LICENSE](LICENSE) for usage terms.

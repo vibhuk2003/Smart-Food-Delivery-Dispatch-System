@@ -36,12 +36,14 @@ function App() {
       ]);
       setPartners(pRes.data);
       setOrders(oRes.data);
-    } catch (e) {
+    } catch {
       console.error("Error fetching state");
     }
   };
 
   useEffect(() => {
+    // Initial state comes from the API; subsequent refreshes are external updates.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchState();
     const interval = setInterval(fetchState, 1000);
     return () => clearInterval(interval);
