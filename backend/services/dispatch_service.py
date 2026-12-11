@@ -12,7 +12,7 @@ class DispatchService:
         self.partners: Dict[str, Partner] = {}
         self.batches: Dict[str, Batch] = {}
         
-        # Spatial indexing for partners
+        # Spatial index for partners; availability is checked during lookup.
         self.partner_tree = KDTree()
         
         # Priority queue for prioritizing higher important orders (e.g., higher value means higher priority)
@@ -70,7 +70,10 @@ class DispatchService:
             
             while not self.priority_queue.is_empty():
                 order: Order = self.priority_queue.peek()
-                nearest_partner = self.partner_tree.nearest_neighbor((order.location.x, order.location.y))
+                nearest_partner = self.partner_tree.nearest_neighbor(
+                    (order.location.x, order.location.y),
+                    predicate=lambda partner: partner.status == PartnerStatus.AVAILABLE,
+                )
                 
                 if nearest_partner and nearest_partner.status == PartnerStatus.AVAILABLE:
                     self.priority_queue.pop()
@@ -94,7 +97,6 @@ class DispatchService:
                     nearest_partner.status = PartnerStatus.BUSY
                     nearest_partner.current_capacity += len(batched_orders)
                     
-                    self.partner_tree.remove(nearest_partner.id)
                     self.partner_treap.remove(hash(nearest_partner.id))
                     
                     batch_order_ids = []
@@ -201,8 +203,7 @@ class DispatchService:
                 if b.partner_id == partner_id:
                     for oid in b.order_ids:
                         self.orders[oid].status = OrderStatus.DELIVERED
-            # Re-add to structures
-            self.partner_tree.insert((partner.location.x, partner.location.y), partner)
+            # The partner remains in the spatial tree; its status makes it searchable.
             self.partner_treap.insert(hash(partner.id), partner)
             self._process_dispatch()
 
@@ -248,7 +249,6 @@ class DispatchService:
                             if partner.current_capacity <= 0:
                                 partner.current_capacity = 0
                                 partner.status = PartnerStatus.AVAILABLE
-                                self.partner_tree.insert((partner.location.x, partner.location.y), partner)
                                 self.partner_treap.insert(hash(partner.id), partner)
                             break
             del self.orders[order_id]

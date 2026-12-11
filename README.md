@@ -67,6 +67,24 @@ python -m benchmarks.benchmark_dispatch --sizes 100 1000 10000
 
 **How to read these tests:** before the no-partner early exit, the empty-roster backlog took 102.76 seconds at 10,000 orders because each arrival retried every queued order. The updated empty-roster case takes 0.006404 seconds at 10,000 orders. With one partner, the first four colocated orders are assigned and the remaining 9,996 stay pending; ingesting all 10,000 takes 0.010931 seconds. These figures show that pending intake stays inexpensive when no dispatch can make progress. They do not measure throughput while dispatching a large fleet, delivery completion, or HTTP requests. Adding partners to release a large backlog still triggers dispatch work and remains unmeasured.
 
+### Successful Dispatch Hot-Path Benchmark
+
+The separate hot-path benchmark generates orders through the same full-length UUID format as the API and gives the service one available partner per order. This deliberately provisions enough capacity to measure successful nearest-partner assignment rather than fleet exhaustion. Partner setup is timed separately; per-order latency includes UUID generation, Pydantic model creation, and `DispatchService.place_order`. HTTP transport/serialization is excluded. Each point is the median of three runs.
+
+Run it from `backend/`:
+
+```bash
+python -m benchmarks.benchmark_successful_dispatch --sizes 100 1000 10000 --runs 3
+```
+
+| Orders | Partners | Assigned | Pending | Partner setup (s) | Dispatch time (s) | Orders/s | P50 (ms) | P95 (ms) | P99 (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 100 | 100 | 0 | 0.000732 | 0.002661 | 37,583 | 0.025250 | 0.027375 | 0.079833 |
+| 1,000 | 1,000 | 1,000 | 0 | 0.008558 | 0.028632 | 34,926 | 0.026958 | 0.030500 | 0.078917 |
+| 10,000 | 10,000 | 10,000 | 0 | 0.112334 | 0.347560 | 28,772 | 0.030375 | 0.035167 | 0.082250 |
+
+This workload also exposed the cost of removing each assigned partner by rebuilding the KD-Tree. The dispatch path now keeps partners in the spatial tree and filters by availability during nearest-neighbor search; removal rebuilds remain limited to actual partner deletion. These results are local in-memory service timings, not production capacity claims. The one-to-one partner/order ratio is intentionally generous and isolates the successful assignment path; a constrained-fleet workload and an HTTP load test are still useful follow-ups.
+
 ## ⚙️ Tech Stack and Architecture
 
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS; polls the partner and order endpoints once per second.

@@ -43,6 +43,17 @@ class TestDataStructures(unittest.TestCase):
         in_range = tree.range_search((15, 15), 10)
         # Should find (10,10) and (20,20) because sqrt(50) = 7.07 < 10
         self.assertEqual(len(in_range), 2)
+
+    def test_kd_tree_nearest_neighbor_can_filter_unavailable_items(self):
+        tree = KDTree()
+        available = DummyItem("available")
+        busy = DummyItem("busy")
+        tree.insert((0, 0), busy)
+        tree.insert((10, 10), available)
+
+        nearest = tree.nearest_neighbor((1, 1), predicate=lambda item: item.id == "available")
+
+        self.assertEqual(nearest.id, "available")
         
     def test_treap(self):
         treap = Treap()

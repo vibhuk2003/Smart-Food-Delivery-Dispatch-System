@@ -19,6 +19,10 @@ app.add_middleware(
 
 dispatch_service = DispatchService()
 
+def new_order_id():
+    """Return a collision-resistant public order identifier."""
+    return "ORD_" + uuid.uuid4().hex.upper()
+
 class PlaceOrderRequest(BaseModel):
     x: float
     y: float
@@ -35,7 +39,7 @@ def get_config():
 @app.post("/partners")
 def add_partner(req: AddPartnerRequest):
     partner = Partner(
-        id=str(uuid.uuid4())[:8],
+        id=uuid.uuid4().hex,
         location=Location(x=req.x, y=req.y)
     )
     dispatch_service.add_partner(partner)
@@ -47,7 +51,7 @@ def get_partners():
 
 @app.post("/orders")
 def place_order(req: PlaceOrderRequest):
-    order_id = "ORD_" + str(uuid.uuid4())[:4].upper()
+    order_id = new_order_id()
     order = Order(
         id=order_id,
         location=Location(x=req.x, y=req.y),
@@ -80,7 +84,7 @@ def seed_simulation():
     # Helper to add a bunch of data
     for _ in range(5):
         dispatch_service.add_partner(Partner(
-            id="P_" + str(uuid.uuid4())[:4],
+            id="P_" + uuid.uuid4().hex[:12].upper(),
             location=Location(x=random.uniform(0, 100), y=random.uniform(0, 100))
         ))
     return {"message": "Seeded partners"}

@@ -1,5 +1,5 @@
 import math
-from typing import List, Tuple, Optional
+from typing import Callable, List, Tuple, Optional
 
 class Node:
     def __init__(self, location: Tuple[float, float], data: any):
@@ -29,7 +29,11 @@ class KDTree:
             
         self.root = _insert(self.root, 0)
 
-    def nearest_neighbor(self, target: Tuple[float, float]) -> Optional[any]:
+    def nearest_neighbor(
+        self,
+        target: Tuple[float, float],
+        predicate: Optional[Callable[[any], bool]] = None,
+    ) -> Optional[any]:
         best_node = None
         best_dist = float('inf')
         
@@ -43,7 +47,7 @@ class KDTree:
             
             # Distance from target to current node
             d = math.hypot(node.location[0] - target[0], node.location[1] - target[1])
-            if d < best_dist:
+            if d < best_dist and (predicate is None or predicate(node.data)):
                 best_dist = d
                 best_node = node.data
                 

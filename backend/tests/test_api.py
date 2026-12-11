@@ -32,6 +32,18 @@ class TestDispatchAPI(unittest.TestCase):
         self.assertEqual(order["assigned_partner_id"], partner_id)
         self.assertEqual(self.client.get("/partners").json()[0]["status"], "BUSY")
 
+    def test_generated_order_ids_remain_unique_at_scale(self):
+        ids = set()
+        for index in range(1000):
+            response = self.client.post(
+                "/orders", json={"x": index % 100, "y": (index * 37) % 100, "priority": 1}
+            )
+            self.assertEqual(response.status_code, 200)
+            ids.add(response.json()["order"]["id"])
+
+        self.assertEqual(len(ids), 1000)
+        self.assertEqual(len(self.client.get("/orders").json()), 1000)
+
 
 if __name__ == "__main__":
     unittest.main()
