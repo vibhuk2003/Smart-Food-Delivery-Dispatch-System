@@ -1,107 +1,121 @@
 # Smart Food Delivery Dispatch System
 
-A full-stack food-delivery dispatch simulation built with **FastAPI**, **React**, and **TypeScript**. It visualizes how a dispatch service can prioritize orders, find nearby delivery partners, batch nearby work, and handle urgent orders using custom data structures.
+**A full-stack simulation of spatial order dispatch, batching, and urgent-order handling.** Built with FastAPI, React, and TypeScript, with custom implementations of a KD-Tree, max-heap, and Treap.
 
-**Demo and walkthrough:** [View the project files on Google Drive](https://drive.google.com/drive/folders/1SWCKSkDEIkDiq4pZKUafltzXlYLu5pFc)
+**Demo & walkthrough:** [Open the project files on Google Drive](https://drive.google.com/drive/folders/1SWCKSkDEIkDiq4pZKUafltzXlYLu5pFc)
 
-## 🎯 Core Functionality
+> **At a glance:** 100 × 100 dispatch map · batch capacity 4 · 20-unit matching radius · backend and frontend tests · reproducible 10,000-order service benchmark
 
-The simulation covers the main dispatch lifecycle:
+## Contents
 
-1. **Adding delivery partners:** Add partners to the 100 × 100 map.
-2. **Placing orders:** Normal orders use priority `1`; urgent orders use priority `10` in the UI. The API accepts an integer priority.
-3. **Dispatch allocation:** Pending orders are considered by priority and matched to the nearest available partner.
-4. **Order batching:** Nearby pending orders can join the same partner up to a maximum batch capacity of **4 orders**.
-5. **Live visualization:** The map displays partner and order locations, assigned routes, partner capacity, and centroid catchment rings.
-6. **Lifecycle actions:** Complete a delivery, remove a partner or order, seed partners, or reset the simulation.
+- [What the evaluator can explore](#what-the-evaluator-can-explore)
+- [How dispatch works](#how-dispatch-works)
+- [Architecture](#architecture)
+- [Benchmark results](#benchmark-results)
+- [Run locally](#run-locally)
+- [Tests and CI](#tests-and-ci)
+- [Trade-offs and limitations](#trade-offs-and-limitations)
 
-## 🧠 Behind the Scenes: How Orders Are Assigned
+## What the evaluator can explore
 
-### 1. Priority queue and spatial search (Max-Heap and KD-Tree)
+| Task | What happens |
+| --- | --- |
+| Add a delivery partner | Places an available partner on the map. |
+| Place a normal or urgent order | Adds priority `1` or `10` work to the max-heap. |
+| Watch an assignment | Finds the nearest available partner and draws the route. |
+| Batch nearby work | Fills a partner's bag up to 4 orders using Euclidean distance. |
+| See centroid matching | Toggle rings showing the 20-unit catchment area around a busy partner's route centroid. |
+| Complete or remove work | Completes a delivery, cancels an order, or removes a partner and returns undelivered orders to the queue. |
 
-New orders enter a custom max-heap, where a larger numeric value means higher priority. Insertion and removal from the heap take **O(log N)** time. The dispatcher examines the highest-priority pending order and queries a custom 2D KD-Tree for the nearest available partner.
+## How dispatch works
 
-The KD-Tree prunes regions that cannot contain a closer partner. Its lookup is often close to **O(log P)** for a reasonably balanced tree, but this implementation does not rebalance, so a poorly ordered or skewed dataset can approach **O(P)**. Removing a partner currently rebuilds the tree, which costs **O(P)** plus reinsertion work.
-
-### 2. Batching and centroid matching
-
-When an available partner receives an order, the service sweeps the other pending orders and batches orders within a **20-unit Euclidean radius** of the primary order, stopping at the 4-order capacity. Because the API dispatches after each order arrives, this initial sweep batches orders that are already waiting in the queue.
-
-If a partner is busy and still has capacity, the service calculates the centroid of the partner location and the locations of the orders in that partner's batch. A pending order within 20 units of this centroid can be added to that batch. The frontend's **Show/Hide Centroid Rings** toggle visualizes this catchment region.
-
-### 3. Urgent-order pre-emption
-
-An order with priority **9 or higher** can be routed to the closest busy partner when the available-partner path cannot serve it. If that partner's batch is full, the service finds the lowest-priority order in the batch and replaces it only when that order has a strictly lower priority. The displaced order returns to the pending queue.
-
-### 4. Removal and completion behavior
-
-Removing an active partner releases that partner's undelivered batch orders back to `PENDING`, removes the partner from the spatial indexes, and retries dispatch. Removing an assigned order removes it from the batch and updates the partner's capacity. Completing delivery marks that partner's assigned orders as delivered and makes the partner available again.
-
-## 📊 Dispatch Scale Benchmark
-
-The checked-in benchmark measures sequential `DispatchService.place_order` calls in two workloads: an empty partner roster, and one partner who fills a 4-order batch and then has no remaining capacity. The first case exposed an unnecessary full-queue retry on every new order; the second exposed the same issue when every partner was busy and full. The service now leaves the queue intact in both cases and retries when partner capacity changes. These are in-memory service-level measurements using prebuilt `Order` objects, not HTTP/network throughput or frontend rendering.
-
-Run the same workload from `backend/`:
-
-```bash
-python -m benchmarks.benchmark_dispatch --sizes 100 1000 10000
+```mermaid
+flowchart TD
+    A[Order arrives] --> B[Max-heap: highest priority first]
+    B --> C{Available partner?}
+    C -- Yes --> D[KD-Tree: nearest available partner]
+    D --> E[Assign order]
+    E --> F[Batch nearby pending orders<br/>up to capacity 4]
+    C -- No --> G{Busy partner can accept it?}
+    G -- Within 20 units of route centroid --> H[Add to existing batch]
+    G -- Priority 9+ and lower-priority item exists --> I[Pre-empt and re-queue that item]
+    G -- Otherwise --> J[Keep order pending]
 ```
 
-**Empty partner roster**
+### Priority and nearest partner
 
-| Orders submitted | Orders pending | Before: queue sweep (s, 1 run) | After: median total (s, 5 runs) | After: P95 service latency | After: ingest rate |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 100 | 0.0071 | 0.000052 | 0.000583 ms | 1,924,632 orders/s |
-| 1,000 | 1,000 | 0.7961 | 0.000553 | 0.000500 ms | 1,809,136 orders/s |
-| 10,000 | 10,000 | 102.7626 | 0.006404 | 0.000583 ms | 1,561,473 orders/s |
+Orders are stored in a custom **max-heap**: higher numeric priority is served first. The dispatcher queries a custom **2D KD-Tree** for the nearest available partner. The tree keeps busy partners indexed and filters them during lookup, avoiding a full tree rebuild on every assignment.
 
-**One partner, then full**
+### Batching and urgent orders
 
-| Orders submitted | Orders assigned | Orders pending | Median total (5 runs) | P95 service latency | Ingest rate |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 4 | 96 | 0.000204 s | 0.001375 ms | 489,795 orders/s |
-| 1,000 | 4 | 996 | 0.001008 s | 0.000917 ms | 991,900 orders/s |
-| 10,000 | 4 | 9,996 | 0.010931 s | 0.001042 ms | 914,833 orders/s |
+An available partner can receive nearby orders already waiting in the queue, up to **4 total orders** and within **20 map units** of the primary order. A busy partner with remaining capacity can accept an order within 20 units of the centroid of the partner and their batch. Orders with priority **9 or higher** may pre-empt the lowest-priority item in a full batch when that item has a strictly lower priority; the displaced order returns to `PENDING`.
 
-**Environment:** Python 3.12.5, macOS 27.2, arm64, 8 logical CPUs. The post-change values are medians across five runs; the pre-change baseline is a single run from the same environment. The script emits the raw measurements as JSON so results can be reproduced and compared on another machine.
+### Removal and completion
 
-**How to read these tests:** before the no-partner early exit, the empty-roster backlog took 102.76 seconds at 10,000 orders because each arrival retried every queued order. The updated empty-roster case takes 0.006404 seconds at 10,000 orders. With one partner, the first four colocated orders are assigned and the remaining 9,996 stay pending; ingesting all 10,000 takes 0.010931 seconds. These figures show that pending intake stays inexpensive when no dispatch can make progress. They do not measure throughput while dispatching a large fleet, delivery completion, or HTTP requests. Adding partners to release a large backlog still triggers dispatch work and remains unmeasured.
+Removing an active partner releases their undelivered orders back to the queue and retries dispatch. Removing an assigned order adjusts the batch and partner capacity. Completing a delivery marks its orders delivered and makes the partner available again.
 
-### Successful Dispatch Hot-Path Benchmark
+## Architecture
 
-The separate hot-path benchmark generates orders through the same full-length UUID format as the API and gives the service one available partner per order. This deliberately provisions enough capacity to measure successful nearest-partner assignment rather than fleet exhaustion. Partner setup is timed separately; per-order latency includes UUID generation, Pydantic model creation, and `DispatchService.place_order`. HTTP transport/serialization is excluded. Each point is the median of three runs.
+```mermaid
+flowchart LR
+    UI[React + TypeScript map] <-->|REST polling and actions| API[FastAPI endpoints]
+    API --> S[DispatchService]
+    S --> H[Max-heap<br/>pending priorities]
+    S --> K[KD-Tree<br/>partner locations]
+    S --> T[Treap<br/>secondary availability index]
+    S --> M[(In-memory orders,<br/>partners, and batches)]
+```
 
-Run it from `backend/`:
+| Layer | Responsibility |
+| --- | --- |
+| React + TypeScript | Map, controls, routes, partner capacity, and centroid rings; polls state once per second. |
+| FastAPI | Partner, order, completion, deletion, and simulation endpoints. |
+| `DispatchService` | Assignment, batching, pre-emption, and state transitions. |
+| KD-Tree | Nearest-neighbor search, filtering out busy partners. |
+| Max-heap | Pending orders, ordered by priority. |
+| Treap | Secondary index maintained for available partners; not currently used on the dispatch hot path. |
+
+## Benchmark results
+
+The benchmarks below separate **queue-backlog intake** from **successful assignment**. They measure in-memory service work, not HTTP throughput or browser rendering.
+
+### Successful dispatch hot path
+
+This workload gives the service one available partner per order to isolate successful nearest-partner assignments. IDs use the same full UUID format as the API. The timer includes ID generation, Pydantic model creation, and `DispatchService.place_order`; partner setup is reported separately. Values are medians of three runs on Python 3.12.5, macOS 27.2, arm64.
+
+Run from `backend/`:
 
 ```bash
 python -m benchmarks.benchmark_successful_dispatch --sizes 100 1000 10000 --runs 3
 ```
 
-| Orders | Partners | Assigned | Pending | Partner setup (s) | Dispatch time (s) | Orders/s | P50 (ms) | P95 (ms) | P99 (ms) |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 100 | 100 | 0 | 0.000732 | 0.002661 | 37,583 | 0.025250 | 0.027375 | 0.079833 |
-| 1,000 | 1,000 | 1,000 | 0 | 0.008558 | 0.028632 | 34,926 | 0.026958 | 0.030500 | 0.078917 |
-| 10,000 | 10,000 | 10,000 | 0 | 0.112334 | 0.347560 | 28,772 | 0.030375 | 0.035167 | 0.082250 |
+| Orders | Partners | Assigned | Dispatch time | Throughput | P50 | P95 | P99 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 100 | 100 | 2.66 ms | 37,583/s | 0.025 ms | 0.027 ms | 0.080 ms |
+| 1,000 | 1,000 | 1,000 | 28.63 ms | 34,926/s | 0.027 ms | 0.031 ms | 0.079 ms |
+| 10,000 | 10,000 | 10,000 | 347.56 ms | 28,772/s | 0.030 ms | 0.035 ms | 0.082 ms |
 
-This workload also exposed the cost of removing each assigned partner by rebuilding the KD-Tree. The dispatch path now keeps partners in the spatial tree and filters by availability during nearest-neighbor search; removal rebuilds remain limited to actual partner deletion. These results are local in-memory service timings, not production capacity claims. The one-to-one partner/order ratio is intentionally generous and isolates the successful assignment path; a constrained-fleet workload and an HTTP load test are still useful follow-ups.
+The 10,000-partner index took **112 ms** to build; this setup time is excluded from dispatch throughput. The roster is intentionally well provisioned to measure successful assignment, not to model a constrained-fleet operating ratio. HTTP serialization and network time are also excluded.
 
-## ⚙️ Tech Stack and Architecture
+### Pending-backlog intake
 
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS; polls the partner and order endpoints once per second.
-- **Backend API:** Python and FastAPI, with Pydantic request and response models.
-- **Dispatch service:** in-memory orders, partners, and batches, with a synchronous dispatch loop.
-- **Custom data structures:**
-  - `KDTree`: nearest-partner lookup on the 2D map.
-  - `PriorityQueue`: max-heap for pending order priority.
-  - `Treap`: randomized balanced-tree structure maintained as a secondary index for available partners. It is not currently used by the dispatch hot path.
+These overload cases cover an empty roster and one partner whose 4-order batch is full. They show that new orders remain inexpensive to enqueue when dispatch cannot make progress. The “before” column is a single pre-optimization run; current figures are five-run medians.
 
-### Design trade-offs and production path
+| Orders | Empty roster before | Empty roster now | One full partner now |
+| ---: | ---: | ---: | ---: |
+| 100 | 7.1 ms | 0.052 ms | 0.204 ms |
+| 1,000 | 796 ms | 0.553 ms | 1.008 ms |
+| 10,000 | 102.76 s | 6.404 ms | 10.931 ms |
 
-The custom structures make the algorithms inspectable and keep the simulation self-contained. The current application is a **single-process educational simulation**, not a production dispatch service. State is in memory and is lost on restart; multiple workers would not share state. There is no authentication, authorization, rate limiting, persistent database, or production observability. CORS is permissive for local development. Distances are straight-line measurements on a flat grid, not road distances or ETAs.
+In the one-partner case, only the first 4 orders are assigned; the rest are correctly left pending. These are **not dispatch-throughput numbers**. Reproduce them with:
 
-For a production system, I would persist state in a transactional database, use a shared queue or event stream for dispatch work, and run stateless API workers. PostGIS or a geospatial cache could serve spatial queries while a routing service calculates road distance and arrival time. The custom KD-Tree and in-memory heap would need profiling under realistic partner and order distributions before being considered for production use. Authentication, request limits, rate limiting, metrics, tracing, and multi-worker consistency would also be required.
+```bash
+python -m benchmarks.benchmark_dispatch --sizes 100 1000 10000 --runs 5
+```
 
-## 🚀 Run Locally
+The successful-dispatch workload also surfaced the cost of rebuilding the KD-Tree after every assignment. The current lookup keeps partners indexed and filters by availability. The benchmarks are local measurements, not production-capacity guarantees; constrained-fleet and HTTP load tests remain useful follow-ups.
+
+## Run locally
 
 ### Docker Compose
 
@@ -111,11 +125,15 @@ Requires Docker Compose. From the repository root:
 docker compose up --build
 ```
 
-Open the map at [http://localhost:5173](http://localhost:5173). The API runs at [http://localhost:3000](http://localhost:3000), and its interactive docs are at [http://localhost:3000/docs](http://localhost:3000/docs).
+| Service | URL |
+| --- | --- |
+| Map UI | [http://localhost:5173](http://localhost:5173) |
+| API | [http://localhost:3000](http://localhost:3000) |
+| Interactive API docs | [http://localhost:3000/docs](http://localhost:3000/docs) |
 
-### Run without Docker
+### Without Docker
 
-Start the backend in one terminal:
+Start the backend:
 
 ```bash
 cd backend
@@ -125,7 +143,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Start the frontend in another terminal:
+In another terminal, start the frontend:
 
 ```bash
 cd frontend
@@ -133,27 +151,39 @@ npm ci
 npm run dev
 ```
 
-The frontend defaults to `http://localhost:3000`. To use a different backend URL, set `VITE_API_URL` in `frontend/.env.local`. The root [.env.example](.env.example) documents the variable used by Docker Compose.
+The UI defaults to `http://localhost:3000` for the API. To change it, set `VITE_API_URL` in `frontend/.env.local`. The root [.env.example](.env.example) documents the Docker Compose variable.
 
-## 🧪 Tests, Benchmarks, and CI
+## Tests and CI
 
-Run backend tests from `backend/`:
+Backend tests, from `backend/`:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-Run frontend checks from `frontend/`:
+Frontend checks, from `frontend/`:
 
 ```bash
 npm ci
-npm run lint
 npm test -- --run
+npm run lint
 npm run build
 ```
 
-GitHub Actions runs backend tests, frontend tests, lint, and a production build on pushes and pull requests. The dispatch benchmark is a separate, reproducible command so its machine-dependent timings do not make CI flaky.
+GitHub Actions runs backend tests, frontend tests, lint, and a production build on pushes and pull requests. Benchmarks are run separately because their timings vary by machine.
 
-## 📄 License
+## Trade-offs and limitations
+
+- **In-memory, single process:** state is lost on restart and is not shared between workers.
+- **Flat-grid distance:** the simulation uses Euclidean distance, not road routing or ETA.
+- **KD-Tree shape:** the tree does not rebalance; nearest-neighbor search can degrade toward linear time for skewed inputs. Actual partner removal rebuilds the tree.
+- **Local-development defaults:** there is no authentication, authorization, rate limiting, persistent storage, or production observability; CORS is permissive.
+- **Production direction:** persist state transactionally, use a shared queue and stateless API workers, add routing/ETA services, and profile the spatial index against real partner distributions.
+
+## Technology and license
+
+- **Frontend:** React · TypeScript · Vite · Tailwind CSS
+- **Backend:** Python · FastAPI · Pydantic
+- **Data structures:** custom KD-Tree · max-heap · Treap
 
 See [LICENSE](LICENSE) for usage terms.
